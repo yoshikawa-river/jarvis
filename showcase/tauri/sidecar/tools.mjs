@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, hasLiveInputControls, isRiskyClick, isYes, liveClickNeedsApproval, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, resolveTargets, wholeLines } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -19,7 +19,7 @@ import { deleteSkill, fetchSkills, installSkill, listSkills, readSkill, readSkil
 
 /** Tools slow enough to want a spoken beat first ("One sec."). In a Live call they also don't block it: she says the
  *  beat and stays free (livebrain.mjs). */
-export const SLOW_TOOLS = new Set(['web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows']);
+export const SLOW_TOOLS = new Set(['delegate_work', 'web_search', 'web_fetch', 'see_photo', 'take_screenshot', 'read_window', 'act_in_app', 'run_command', 'search_files', 'list_windows', 'calendar_list', 'calendar_search', 'calendar_create', 'calendar_update', 'calendar_delete']);
 
 const HOME = os.homedir();
 export const expand = (p) => path.resolve(String(p).replace(/^~(?=$|\/|\\)/, HOME));
@@ -285,18 +285,27 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     return toScreen(lastShot, x, y);
   }
   // The control that read_window listed at this id, wherever it is now.
-  async function liveControls(spec) {
+  async function liveControls(spec, exact = false) {
     // Only the controls: the page's text isn't needed to re-find ids.
     const fresh = await hands('ui', spec, 'controls');
     const problem = readProblem(lastRead, fresh.window.id, turn);
     if (problem) throw beforeRunning(problem);
     return (id) => {
+      if (exact) {
+        const before = lastRead.controls[id - 1], now = fresh.controls[id - 1];
+        if (!before || !now || now.id !== id || now.offscreen ||
+            before.label !== now.label || before.role !== now.role || !sameBounds(before.bounds, now.bounds)) {
+          throw beforeRunning(STALE_ID);
+        }
+        return now;
+      }
       const c = rematch(lastRead.controls[id - 1], fresh.controls, id);
       if (!c) throw new Error(STALE_ID);
       return c;
     };
   }
-  async function hands(...args) {
+  const hands = (...args) => handsExec(args);
+  async function handsExec(args, signal) {
     if (!HANDS) throw new Error('This needs the Jarvis app.');
     // Acting in an app may take the real cursor: meanwhile clicks go through the overlay, even where the Sidekick or
     // its bubble sits on the spot being clicked.
@@ -311,7 +320,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       else if (ev.ev === 'step' && Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite)) ui({ kind: 'hands', step: { bounds: ev.bounds } });
     } : undefined;
     let r;
-    try { r = await runHands(args, { timeout: 120_000, onLine }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
+    try { r = await runHands(args, { timeout: 120_000, onLine, signal }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
     let res;
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`); }
     if (res.ok === false && !res.cancelled) {
@@ -327,7 +336,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   }
   async function readWindow(target = 'front') {
     const t = String(target || 'front');
-    const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
+    const read = () => Promise.all([hands('ui', t === 'front' || t.startsWith('window:') ? t : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err)) || !(await launchApp(t, hands))) throw err;
       return read();
@@ -819,6 +828,108 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     show: (beats, id, opts) => draw({ beats }, { toolCallId: id }, opts),
   };
 
+  let liveActionPending = false;
+  const liveAction = {
+    description: "Perform one screen action. Click by exact visible label (click_text) or read_window id (click). Use fill for a named or numbered text field, type for the focused text field, and scroll to move on the page. Text must be single-line. For a pixel click (click_at), take a screenshot of that window first. Risky or unclear clicks and all key presses require the user to approve on screen. Open apps, sites and files with open.",
+    parameters: z.object({
+      target: z.string().optional(),
+      steps: z.array(z.object({
+        do: z.enum(['click', 'click_text', 'click_at', 'type', 'fill', 'key', 'scroll']),
+        id: z.number().int().positive().optional(),
+        text: z.string().optional(),
+        field: z.string().trim().min(1).optional(),
+        key: z.string().trim().min(1).optional(),
+        x: z.number().finite().optional(), y: z.number().finite().optional(),
+        direction: z.enum(['down', 'up', 'left', 'right']).optional(),
+        amount: z.number().int().min(1).max(20).optional(),
+      })).length(1),
+    }),
+    async execute({ target = 'front', steps: [input] }, { signal } = {}) {
+      signal?.throwIfAborted();
+      if (liveActionPending) throw new Error('A screen action is already in progress. Wait for its result.');
+      if (!allowActions()) throw new Error(actionsOff);
+      const required = {
+        click: ['id'], click_text: ['text'], click_at: ['x', 'y'], fill: ['field', 'text'],
+        type: ['text'], key: ['key'], scroll: ['direction'],
+      };
+      if (required[input.do].some((key) => input[key] == null) || (input.do === 'click_text' && !input.text.trim())) {
+        throw new Error('The action is missing a required field.');
+      }
+      if (['type', 'fill'].includes(input.do) && hasLiveInputControls(input.text)) {
+        throw new Error('Live typing only accepts single-line text without control characters. To send, ask for a separate Enter key action.');
+      }
+      liveActionPending = true;
+      const shot = lastShot;
+      const state = turn;
+      try {
+        const spec = target === 'front' || target.startsWith('window:') ? target : `app:${target}`;
+        const { window } = await hands('locate', spec);
+        if (!window?.id) throw beforeRunning('No matching window. Open the app first.');
+        const pinned = `window:${window.id}`;
+        let step = input;
+        let question;
+        if (['click', 'click_text', 'fill'].includes(input.do)) {
+          let control;
+          const id = input.do === 'click' ? input.id : input.do === 'fill' && /^\d+$/.test(input.field) ? Number(input.field) : null;
+          if (id != null) {
+            control = (await liveControls(pinned, true))(id);
+          } else {
+            const { controls } = await hands('ui', pinned, 'controls');
+            const name = (input.do === 'fill' ? input.field : input.text).normalize('NFKC').trim().toLowerCase();
+            const matches = controls.filter((c) => !c.offscreen && c.label?.normalize('NFKC').trim().toLowerCase() === name);
+            if (matches.length !== 1) throw beforeRunning('Use read_window to identify the exact control id, or take a screenshot and use click_at.');
+            [control] = matches;
+          }
+          const label = control.label ?? '';
+          const expected = { label, role: control.role, bounds: control.bounds };
+          if (input.do === 'fill') {
+            step = { do: 'fill', id: control.id, text: input.text, expected };
+          } else {
+            step = { do: 'click', id: control.id, expected };
+            if (liveClickNeedsApproval(control)) {
+              const display = label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 80);
+              question = `Click "${display || 'unlabelled control'}"? This may send or change something.`;
+            }
+          }
+        } else if (input.do === 'key') {
+          if (hasLiveInputControls(input.key)) throw new Error('Invalid key name.');
+          const { controls } = await hands('ui', pinned, 'controls');
+          const focus = controls.find((c) => c.focused);
+          const expectedFocus = focus ? { label: focus.label, role: focus.role, bounds: focus.bounds } : null;
+          step = { do: 'key', key: input.key, expectedFocus };
+          const field = focus?.label?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 80);
+          question = `Press "${input.key.slice(0, 40)}"${field ? ` with "${field}" focused` : ''}? This may send or change something.`;
+        } else if (input.do === 'click_at') {
+          if (shot?.win !== window.id) throw beforeRunning('Take a new screenshot of the target window first.');
+          question = `Click the selected position (${Math.round(input.x)}, ${Math.round(input.y)})? The action at that position is unknown.`;
+        }
+        if (question) {
+          signal?.throwIfAborted();
+          const place = [window.app, window.title].filter(Boolean).join(' — ').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').slice(0, 105);
+          const answer = await ask({ placeholder: `${place}: ${question}`, choices: ['Allow', "Don't allow"] }, signal);
+          if (answer !== 'yes') throw new Error('Screen approval was declined or cancelled. Nothing was executed.');
+          step = { ...step, confirmed: true };
+        }
+        if (step.do === 'click_at') {
+          if (shot !== lastShot) throw beforeRunning('The screenshot changed. Take a new screenshot.');
+          const [x, y] = await shotPoint(step.x, step.y);
+          step = { ...step, x, y, global: true };
+        }
+        signal?.throwIfAborted();
+        if (turn !== state) throw beforeRunning('The request changed. Ask for the action again.');
+        if (!allowActions()) throw new Error(actionsOff);
+        if (CHANGING.has(step.do)) agentChangesScreen();
+        const plan = { window: window.id, liveScreen: { title: window.title ?? '', bounds: window.bounds }, steps: [step] };
+        const result = await handsExec(['act', JSON.stringify(plan)], signal);
+        if (lastShot === shot && shot) shot.used = true;
+        if (result.controls) lastRead = { win: result.window.id, app: result.window.app, controls: result.controls, turn };
+        return `In ${result.window.app}: ${result.done.join(', ')}.${result.controls ? `\n${controlList(result.controls, result.texts)}` : ''}`;
+      } finally {
+        liveActionPending = false;
+      }
+    },
+  };
+
   const tools = [
     {
       name: 'take_screenshot',
@@ -843,6 +954,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       {
         name: 'act_in_app',
+        live: process.platform === 'darwin' ? liveAction : undefined,
         description: "Do things in another app for the user: click, fill in forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order; put a whole task in one call. {do:'click_text', text} clicks a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text} fills one text field: field is its label or placeholder as shown (or id), it replaces the text and checks it took; use one fill per field, never click a label and type. {do:'choose', field, option} picks an option in a dropdown, select menu, type-to-search box or picker: it opens it, types or scrolls through the list (hundreds of options, even lists that only load rows as they scroll) and picks; field is its label or id. Never scroll a dropdown list yourself. To go to a web address, use the open tool (instant), not the address bar. To search a site that has a search page (YouTube, Google, Amazon, Wikipedia…), open its search URL (e.g. https://www.youtube.com/results?search_query=…) instead of typing into its search box, unless the user asks you to use the box: then fill it (fill replaces any old search) and press return. Many identical buttons or fields (a Reply under every post): add near, words from that item (author or first words of the post), to click_text or fill and it uses the one belonging to that item, scrolling to it. {do:'scroll', direction:'down'|'up'|'left'|'right', amount, text or id} scrolls the page, or the list or panel under that text or control; needed only for content that loads as you scroll: {do:'scroll', direction:'down', to_end:true} keeps going until the feed stops loading more, in one step; then read_window lists everything that loaded. Things already on the page don't need scrolling: click_text, fill and draw find them anywhere on it and scroll there themselves. {do:'click', id}; {do:'key', key} e.g. 'return', 'tab', 'escape'; {do:'type', text} only when the cursor is already in a text field; {do:'click_at', x, y} pixels in your latest screenshot, last resort; {do:'wait', seconds}. Dates: fill the date field with the date as the page shows dates (e.g. 10/30/2026); if a calendar opens instead, choose the month and year, then click_text the day (its label often reads like 'Choose Friday, October 30th, 2026'). After the steps the result lists the window's controls and text as they are now (after scrolls too), with fresh ids and field values, so check them there instead of calling read_window again. Every item on a long page ('reply to each post'): scroll with to_end if it loads more, one read_window, then one act_in_app call doing every item with near. Never survey a page by scrolling and screenshotting, and never stop at the first screenful. Never submit payments, send messages or delete things unless the user clearly asked for exactly that; showing or pointing at a button is not a request to click it. Clicks on delete, pay, send or sign-out buttons always ask the user first, so when they asked you to click one, call act_in_app right away instead of asking in your reply; the app asks them. After a click that sends (Reply, Send, Post, Comment, Submit), take_screenshot to check it went through before saying so.",
         parameters: z.object({
           target: z.string().optional(),
@@ -1035,7 +1147,7 @@ A drawing stays until the user clears it or the window changes; your next drawin
     }),
     createWebFetchTool(undefined, { guardUrl: guardFetch }),
     {
-      name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
+      name: 'open', description: 'Open a website, a file or folder, or an app by name (e.g. "Safari", "https://skool.com", "~/Documents"). Use this directly when the user asks to open or launch something. It needs no Allow confirmation. Safety checks still apply. Links open in the default browser; set app to open one in a particular browser or app (e.g. app "Safari" when the user says "in Safari").',
       parameters: z.object({ target: z.string(), app: z.string().optional() }),
       execute: async ({ target, app }) => {
         let t = String(target).trim();
@@ -1044,12 +1156,13 @@ A drawing stays until the user clears it or the window changes; your next drawin
         if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(t) && !/\.app$/i.test(t)) t = `https://${t}`;
         const isFile = /^[~/.]/.test(t) && await fs.stat(expand(t)).then((s) => s.isFile() && (s.mode & 0o111) !== 0, () => false);
         allowed(checkOpen(t, HOME, { executable: isFile }));
-        agentChangesScreen();
-        lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
         const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t), isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         let r;
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
+        if (inApp.length) allowed(checkOpen(app, HOME));
+        agentChangesScreen();
+        lastRead = null; // an app or page comes to the front: act_in_app's "front" isn't the window read before any more
         if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
         else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
@@ -1253,5 +1366,6 @@ A drawing stays until the user clears it or the window changes; your next drawin
     const b = r?.window?.bounds;
     return Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) ? b : null;
   }
-  return { tools, hands, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
+  const calendarRPC = (operation, input, signal) => handsExec(['calendar', operation, JSON.stringify(input)], signal);
+  return { tools, hands, calendarRPC, whereNow, frontNow, frontBounds, ink: inkEvents, nextTurn: () => ++turn };
 }

@@ -30,7 +30,7 @@ const until = async (fn, ms = 2000) => {
   while (!fn()) { if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 5)); }
 };
 
-const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
+const setup = ({ tools = [], key = 'k', answer = null, newTurn, now, ...timers } = {}) => {
   const t = fakeTransport();
   const uis = [], sends = [], asks = [], switched = [];
   const call = createLiveCall({
@@ -41,7 +41,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
     toClassic: () => switched.push('classic'),
     anim: (name) => ({ tool: 'read', label: name }),
     hangUpHint: 'tap ⌃⌥ to hang up',
-    newTurn, now,
+    newTurn, now, ...timers,
   });
   return { t, call, uis, sends, asks, switched, agentEvents: () => uis.filter((m) => m.kind === 'agent').map((m) => m.e) };
 };
@@ -329,7 +329,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   call.hangUp('tap');
   // sidekick.mjs routes the helper's live_look there, only in Live.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(src, /m\.type === 'live_look'\) \{ if \(voiceModeOf\(config\) === 'live'\) lookAtArea\(liveCall, m\.area,/);
+  assert.match(src, /m\.type === 'live_look'\) \{ if \(voiceModeOf\(config\) === 'live' && liveCall\.open\) lookAtArea\(liveCall, m\.area,/);
   // A Classic reply still streaming or speaking is stopped before the circle opens a call, like a plain tap does.
   assert.match(src, /m\.type === 'live_look'\)[^\n]*quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \}/);
 }
@@ -351,8 +351,8 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('async function areaSnap()'), src.indexOf('let snapping = false'));
   assert.match(fn, /if \(res\.cancelled\) return;[^]*voiceModeOf\(config\) === 'live'[^]*liveCall\.look\(/);
-  assert.match(fn, /voiceModeOf\(config\) === 'live'\) \{[^]*if \(!liveCall\.open\) \{ interruptQuietly\('live'\); speech\.stop\(\); \}[^]*liveCall\.look\(/,
-    'a crop that opens a call stops a Classic reply first');
+  assert.match(fn, /if \(liveCall\.open\) await liveCall\.look\(/,
+    'a crop only goes into a call that is already open');
 }
 
 { // A fresh sidecar (respawned mid-call) has no call: hangUp says so and sends nothing, so sidekick.mjs must tell the overlay.
@@ -370,7 +370,8 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.match(src, /m\.type === 'system_sleep'\) liveCall\.hangUp\('sleep'\)/);
   assert.match(src, /\.on\('close', \(\) => \{[^]{0,200}liveCall\.hangUp\('quit'\)/);
   assert.match(src, /type: 'voice_config',[^\n]*live: voiceModeOf\(config\) === 'live'/);
-  assert.match(src, /m\.type === 'live_toggle'\) \{ if \(voiceModeOf\(config\) === 'live'\)/, 'a tap only calls in Live mode');
+  assert.match(src, /m\.type === 'live_toggle'\) \{ if \(voiceModeOf\(config\) === 'live' && liveCall\.open\) liveCall\.hangUp\('tap'\)/,
+    'a tap can close a call without opening one');
   // "Hey Jarvis" in Live (wake word on): the helper reports live_wake, which opens a call like a tap when none is
   // open (and her last words have played out: wakeOk), and is ignored during one (never a hang-up).
   assert.match(src, /m\.type === 'live_wake'\) \{ if \(voiceModeOf\(config\) === 'live' && liveCall\.wakeOk\(\)\) \{ interruptQuietly\('live'\); speech\.stop\(\); liveCall\.toggle\(\)/, 'the wake word opens a Live call, never hangs one up');
@@ -393,7 +394,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   assert.doesNotMatch(rust, /Some\("live_mode"\)/, 'Rust has no separate live_mode message');
   // The Live prompt: Classic's live state without its Voice line (hold to talk, a pause sends), and making it leaves
   // the facts the last Classic request used alone (touchFacts marks those after the reply).
-  assert.match(src, /const liveSystem = \(\) => \{ const l = livePrompt\('', \{ live: true \}\);/);
+  assert.match(src, /const liveSystem = \(\) => \{\s+const l = livePrompt\('', \{ live: true \}\);/);
   const lp = src.slice(src.indexOf('const livePrompt = '), src.indexOf('return { turn, memory };', src.indexOf('const livePrompt = ')));
   assert.match(lp, /const livePrompt = \(context = '', \{ live = false \} = \{\}\) => \{/);
   assert.match(lp, /if \(!live\) lastFactIds = facts\.map/);
@@ -445,7 +446,7 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   // sidekick.mjs: the helper's live_open (a highlight hold) opens the call only in Live, with the same quiet; the
   // talk chord is a plain tap again, and the highlight release still arrives as live_look.
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(src, /m\.type === 'live_open'\) \{ if \(voiceModeOf\(config\) === 'live'\) openForHighlight\(liveCall, \{ quiet: \(\) => \{ interruptQuietly\('live'\); speech\.stop\(\); \} \}\)/);
+  assert.doesNotMatch(src, /m\.type === 'live_open'/, 'highlight does not open a call');
   const rust = fs.readFileSync(new URL('../../src-tauri/src/voice.rs', import.meta.url), 'utf8');
   assert.match(rust, /Some\("live_open"\) => Some\(json!\(\{ "type": "live_open" \}\)\)/, 'the shell passes live_open straight to the sidecar');
 }
@@ -468,9 +469,55 @@ const setup = ({ tools = [], key = 'k', answer = null, newTurn, now } = {}) => {
   await p;
   assert.equal(call.open, false, 'a cancel while connecting leaves no call');
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(src, /m\.type === 'live_cancel'\) cancelHighlightOpen\(liveCall\)/);
+  assert.doesNotMatch(src, /m\.type === 'live_cancel'\) cancelHighlightOpen\(liveCall\)/);
   const rust = fs.readFileSync(new URL('../../src-tauri/src/voice.rs', import.meta.url), 'utf8');
   assert.match(rust, /Some\("live_cancel"\) => Some\(json!\(\{ "type": "live_cancel" \}\)\)/, 'the shell passes live_cancel straight to the sidecar');
 }
 
 console.log('livecall tests passed');
+
+{
+  const pending = new Map();
+  const { call, t, sends } = setup({
+    setTimer: (fn, ms) => { pending.set(ms, fn); return ms; },
+    clearTimer: (ms) => pending.delete(ms),
+  });
+  await call.toggle();
+  assert.ok(pending.has(30_000) && pending.has(780_000));
+  const oldTimeout = pending.get(30_000);
+  t.calls[0].server({ serverContent: { inputTranscription: { text: '誰かにありがとうと伝えて' }, turnComplete: true } });
+  assert.ok(call.open);
+  assert.notEqual(pending.get(30_000), oldTimeout);
+  t.calls[0].server({ serverContent: { inputTranscription: { text: 'ありがとう。' }, turnComplete: true } });
+  assert.equal(call.open, false);
+  assert.deepEqual(sends.at(-1), { type: 'live_capture', on: false });
+  assert.equal(pending.size, 0);
+  await call.toggle();
+  oldTimeout();
+  assert.equal(call.open, true);
+  pending.get(30_000)();
+  assert.equal(call.open, false);
+  await call.toggle();
+  pending.get(780_000)();
+  assert.equal(call.open, false);
+  assert.equal(pending.size, 0);
+}
+
+{ // Calendar details stay in the current Live call rather than being sent to a memory model.
+  const { z } = await import('zod');
+  const tools = [{ name: 'calendar_list', description: 'List.', parameters: z.object({}), execute: async () => 'Private meeting' }];
+  const ended = [];
+  const { t, call } = setup({ tools, onEnd: (messages) => ended.push(messages) });
+  await call.toggle();
+  const socket = t.calls[0];
+  socket.server({ serverContent: { inputTranscription: { text: 'Tell me my calendar appointments for today, please.' } } });
+  socket.server({ toolCall: { functionCalls: [{ id: 'calendar1', name: 'calendar_list', args: {} }] } });
+  await until(() => socket.sent.some((packet) => packet.tool));
+  call.hangUp();
+  assert.equal(ended.length, 0);
+
+  await call.toggle();
+  t.calls[1].server({ serverContent: { inputTranscription: { text: 'I like to have my coffee black in the morning.' } } });
+  call.hangUp();
+  assert.equal(ended.length, 1, 'ordinary calls still use the memory pass');
+}

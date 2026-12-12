@@ -326,6 +326,13 @@ fn handle_voice(app: &AppHandle, msg: Value) {
             to_sidecar(app, &m);
         }
         // The speech language the helper settled on: its engine, and whether Apple's servers do the recognising.
+        Some("wake_access") => {
+            to_sidecar(app, &json!({
+                "type": "voice_wake_access",
+                "microphone": msg.get("microphone"),
+                "speech": msg.get("speech"),
+            }));
+        }
         Some("lang") => {
             let mut m = msg.clone();
             m["type"] = json!("voice_lang");

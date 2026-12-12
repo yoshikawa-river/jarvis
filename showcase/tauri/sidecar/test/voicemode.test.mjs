@@ -1,4 +1,4 @@
-// Voice mode: Classic (default) or Live, stored in config; the Settings switch and the panel show it. Run: npm test
+// Voice mode: Classic or Live (default), stored in config; the Settings switch and the panel show it. Run: npm test
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -7,11 +7,12 @@ import { GEMINI_VOICES } from '../gemini.mjs';
 
 const src = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 
-// A fresh config, an old config with no field, or a hand-edited bad value is Classic.
-assert.equal(DEFAULT_VOICE_MODE, 'classic');
-assert.equal(voiceModeOf({}), 'classic');
-assert.equal(voiceModeOf({ voiceMode: 'banana' }), 'classic');
+// A fresh config, an old config with no field, or a hand-edited bad value is Live.
+assert.equal(DEFAULT_VOICE_MODE, 'live');
+assert.equal(voiceModeOf({}), 'live');
+assert.equal(voiceModeOf({ voiceMode: 'banana' }), 'live');
 assert.equal(voiceModeOf({ voiceMode: 'live' }), 'live');
+assert.equal(voiceModeOf({ voiceMode: 'classic' }), 'classic');
 assert.equal(DEFAULT_LIVE_MODEL, 'gemini-3.8-live');
 
 // Picking a mode sets it; a bad pick changes nothing and says so.
@@ -68,7 +69,7 @@ assert.match(guide, /'sizes', 'ai-version'\]\)/, 'arrow keys move between Classi
 // voice (ob_livevoice → setLiveVoice → config.liveVoice, which the Live call reads), shown from obState's liveVoice.
 assert.match(side, /m\.type === 'ob_livevoice'\) \{ if \(setLiveVoice\(config, m\.voice, GEMINI_VOICES\)\) saveConfig\(\); obState\(\); \}/);
 assert.match(ob, /liveVoice: liveVoiceOf\(config, geminiVoice\(\)\)/, 'obState reports the voice Live speaks in');
-assert.match(side, /voice: liveVoiceOf\(config, geminiVoice\(\)\), tools, system: liveSystem/, 'the Live call speaks in that same voice');
+assert.match(side, /voice: liveVoiceOf\(config, geminiVoice\(\)\), tools: liveTools, system: liveSystem/, 'the Live call speaks in that same voice');
 assert.match(guide, /ready: \(\) => replies\.live\(\) \|\| replies\.mode\(\) === 'text' \|\| replies\.on\(\)/, 'Live continues straight away');
 assert.match(guide, /if \(replies\.live\(\)\) return replies\.renderLive\(\);/);
 const rl = guide.slice(guide.indexOf('renderLive() {'), guide.indexOf('choose(id) {'));

@@ -60,13 +60,46 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'livebrain-'));
 
 { // The call opens with Jarvis's own context plus the spoken-reply guidance, and with every tool declared.
   const { tools } = createTools({ ...base, ask: async () => null });
-  const { t, brain } = setup({ tools, system: () => 'You are Jarvis. Memory: likes tea.' });
+  const { t, brain } = setup({ tools, system: () => 'You are Jarvis. Memory: likes tea.', delegateWork: true });
   await brain.start();
   const { config } = t.calls[0].params;
   assert.ok(config.systemInstruction.startsWith('You are Jarvis. Memory: likes tea.'));
   assert.match(config.systemInstruction, /out loud/i);
+  assert.match(config.systemInstruction, /asks you to open or launch an app, website, file or folder, call open directly\. No Allow confirmation is needed/);
+  assert.match(config.systemInstruction, /Try the tool and use its result before reporting a permission problem/);
+  assert.match(config.systemInstruction, /Work requests .* must go through delegate_work to Codex/);
+  assert.match(config.tools[0].functionDeclarations.find((d) => d.name === 'open').description, /needs no Allow confirmation/);
   assert.equal(config.tools[0].functionDeclarations.length, tools.length);
   brain.stop();
+}
+
+if (process.platform === 'darwin') {
+  const dir = tmp(), oldPath = process.env.PATH;
+  const calls = path.join(dir, 'open.log');
+  fs.writeFileSync(path.join(dir, 'open'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "${0%/*}/open.log"\n', { mode: 0o700 });
+  process.env.PATH = `${dir}${path.delimiter}${oldPath}`;
+  let asked = 0;
+  const { tools } = createTools({ ...base, allowActions: () => false, skipAllow: () => false, ask: async () => { asked++; return null; } });
+  const { t, brain } = setup({ tools });
+  try {
+    await brain.start();
+    const session = t.calls[0];
+    callTool(session, 'open-app', 'open', { target: 'Notes' });
+    await until(() => responses(session).length === 1);
+    assert.deepEqual(responses(session)[0], { id: 'open-app', name: 'open', response: { output: 'Opened Notes.' } });
+    callTool(session, 'open-script', 'open', { target: '~/Downloads/script.command' });
+    await until(() => responses(session).length === 2);
+    assert.match(responses(session)[1].response.error, /Blocked for safety/);
+    callTool(session, 'open-in-script', 'open', { target: 'https://example.com', app: '~/Downloads/script.command' });
+    await until(() => responses(session).length === 3);
+    assert.match(responses(session)[2].response.error, /Blocked for safety/);
+    assert.equal(fs.readFileSync(calls, 'utf8'), '-a\nNotes\n');
+    assert.equal(asked, 0);
+  } finally {
+    brain.stop();
+    process.env.PATH = oldPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 { // Her reply follows the language they speak (English when unsure), so an English call never gets a Spanish or Chinese reply.

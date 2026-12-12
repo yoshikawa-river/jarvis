@@ -59,7 +59,18 @@ const run = (bin, args, timeout = 10_000) => new Promise((resolve) => {
 /** The Codex CLI to run: { bin, args } (args go before codex's own). On Windows npm's codex.cmd can't be spawned
  *  without a shell, so its script is run with this Node instead. */
 export function resolveCodex(env = process.env) {
-  if (process.platform !== 'win32') return { bin: 'codex', args: [] };
+  if (process.platform !== 'win32') {
+    const home = os.homedir();
+    const dirs = [...String(env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute), path.join(home, 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+    for (const dir of dirs) {
+      try {
+        const file = fs.realpathSync(path.join(dir, 'codex'));
+        fs.accessSync(file, fs.constants.X_OK);
+        return file.endsWith('.js') ? { bin: process.execPath, args: [file] } : { bin: file, args: [] };
+      } catch {}
+    }
+    return { bin: 'codex', args: [] };
+  }
   for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean)) {
     if (!fs.existsSync(path.join(dir, 'codex.cmd'))) continue;
     const js = path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
@@ -100,9 +111,10 @@ export function codexError(text, model) {
 const CONFINED = ['exclude_slash_tmp=true', 'exclude_tmpdir_env_var=true', 'network_access=false', 'writable_roots=[]'];
 /** The arguments for one `codex exec` turn: a new thread, or `resume` of the last one. write: a workspace-write
  *  sandbox confined to cwd (a type that makes files, with actions allowed); otherwise read-only. */
-export function codexArgs({ model, cwd, mcp, threadId, write = false }) {
+export function codexArgs({ model, cwd, mcp, threadId, write = false, delegated = false }) {
   return [
     'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '--sandbox', write ? 'workspace-write' : 'read-only', '-C', cwd,
+    ...(delegated ? ['--ephemeral', '--ignore-rules', '-c', `projects.${toml(cwd)}.trust_level="untrusted"`, '-c', 'features.hooks=false'] : []),
     ...(write ? CONFINED.flatMap((c) => ['-c', `sandbox_workspace_write.${c}`]) : []),
     ...(model ? ['-m', model] : []),
     '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
@@ -192,6 +204,7 @@ export class CodexAgent {
   get running() { return this.#running; }
   steer() {} // no mid-run steering: agentrun queues it as the next turn
   prompt(content) {
+    this.options.signal?.throwIfAborted();
     if (this.#running) throw new Error('Agent is already running');
     this.#running = true;
     return new AgentStream(this.#run(content), () => { this.#running = false; });
@@ -204,9 +217,9 @@ export class CodexAgent {
     const sock = await listenBridge(bridge);
     const timeoutSec = Math.ceil(bridge.config.timeout / 1000);
     const { bin, args: pre = [] } = o.codex ?? resolveCodex();
-    const args = [...pre, ...codexArgs({ model: o.model, cwd: o.cwd, write: !!(typeof o.write === 'function' ? o.write() : o.write), threadId: this.#threadId, mcp: { command: process.execPath, args: ['-e', RELAY, sock.where], timeoutSec } })];
+    const args = [...pre, ...codexArgs({ model: o.model, cwd: o.cwd, delegated: o.delegated, write: !!(typeof o.write === 'function' ? o.write() : o.write), threadId: this.#threadId, mcp: { command: process.execPath, args: ['-e', RELAY, sock.where], timeoutSec } })];
     hookExit();
-    const child = spawn(bin, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(bin, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: o.env });
     children.add(child);
     let stderr = '', failure = null, lastError = '', exit = null;
     const fail = (msg) => { failure ??= codexError(msg, o.model); };
@@ -225,6 +238,7 @@ export class CodexAgent {
     child.stdin.end(input);
     const abort = () => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS).unref(); };
     o.signal?.addEventListener('abort', abort, { once: true });
+    if (o.signal?.aborted) abort();
     try {
       for await (const e of q.drain()) yield e;
     } finally {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>jarvis-hands</string>
+    <key>CFBundleName</key>
+    <string>Jarvis</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Jarvis uses Google Calendar synced via macOS to read or change events you ask about.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Jarvis uses Google Calendar synced via macOS to read or change events you ask about.</string>
+</dict>
+</plist>

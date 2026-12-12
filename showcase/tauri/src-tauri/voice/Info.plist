@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.erictech.jarvis.voice</string>
+    <key>CFBundleName</key>
+    <string>Jarvis</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Jarvis listens for the wake word and records what you say to it.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Jarvis uses speech recognition to understand what you say to it.</string>
+</dict>
+</plist>

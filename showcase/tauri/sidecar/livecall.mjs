@@ -31,6 +31,9 @@ export const CUT_IN = { rms: 0.04, holdMs: 150 };
 export const WAKE_SETTLE_MS = 1000;
 // A hung-up call gets a memory pass only when he said at least this many characters in it.
 export const MIN_LEARN_CHARS = 20;
+const SILENCE_MS = 30_000;
+const MAX_CALL_MS = 13 * 60_000;
+export const isLiveSignOff = (text) => /^(?:ありがとう(?:ございます)?|終わり|おわり|寝て)[。！？、.!?,\s]*$/u.test(text.trim());
 
 // RMS of a base64 16 kHz s16le mono frame, as a fraction of full scale, and its length in ms.
 const frameLevel = (data) => {
@@ -47,10 +50,19 @@ const frameLevel = (data) => {
  * the way Classic starts one per message (per-turn Allows, freshness and the hold after send_agent). onEnd(messages,
  * why): at hang-up, what was said in the call as conversation messages (brain.mjs transcript's shape: his words, hers,
  * the tools and what they returned), for the memory pass Classic runs when a conversation ends; only when he said
- * enough (MIN_LEARN_CHARS), and never when the app quits.
+ * enough (MIN_LEARN_CHARS), and never when the app quits or the call used Calendar.
  */
-export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now }) {
+export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () => null, hangUpHint = '', newTurn = () => {}, log = () => {}, inkStarted = () => {}, onEnd = () => {}, holdMs = DRAW_HOLD_MS, cutIn = CUT_IN, now = Date.now, silenceMs = SILENCE_MS, maxCallMs = MAX_CALL_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let brain = null, call = 0, capturing = false, opening = false;
+  let idleTimer, capTimer;
+  const clearIdle = () => { clearTimer(idleTimer); idleTimer = undefined; };
+  const resetIdle = () => {
+    clearIdle();
+    const generation = call;
+    idleTimer = setTimer(() => { if (generation === call) hangUp('silence'); }, silenceMs);
+    idleTimer?.unref?.();
+  };
+  const clearCallTimers = () => { clearIdle(); clearTimer(capTimer); capTimer = undefined; };
   let ready = false, pending = []; // ready: the call is up; pending: crops waiting for it
   let turn = null; // her reply on screen: { shown, speech }
   let request; // the request their turn started (newTurn's), for the log
@@ -62,6 +74,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   const held = new Map(); // id → { segs: [ui message], answered, timer }
   // The call's words, for the memory pass at hang-up. A caption is the whole turn so far; kept: how much of it is in
   // messages already (a tool call keeps his words up to it, so his turn comes before the tool it led to).
+  let usedCalendar = false;
   let messages = [], words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
   const keep = (who) => {
     const w = words[who], t = w.text.slice(w.kept).trim();
@@ -111,7 +124,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       case 'state':
         if (e.state === 'closed') return; // closed() runs once, from hangUp or the error
         if (e.state !== 'connecting') { ready = true; for (const [d, m] of pending.splice(0)) brain?.pushImage(d, m); }
-        if (e.state === 'listening') { capture(true); flushDraws(); if (turn && !speechId) endTurn(); }
+        if (e.state === 'listening') { resetIdle(); capture(true); flushDraws(); if (turn && !speechId) endTurn(); }
         if (e.state !== 'speaking') ui({ kind: 'live', state: e.state, hint: e.state === 'listening' ? `Live · Listening… ${typeof hangUpHint === 'function' ? hangUpHint() : hangUpHint}`.trim() : undefined });
         return;
       case 'audio':
@@ -136,6 +149,10 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         endTurn();
         return;
       case 'caption':
+        if (e.who === 'user') {
+          if (e.done && isLiveSignOff(e.text)) { hangUp('sign_off'); return; }
+          if (idleTimer !== undefined) resetIdle();
+        }
         words[e.who === 'user' ? 'user' : 'jarvis'].text = e.text;
         if (e.done) turnDone(e.who === 'user' ? 'user' : 'jarvis');
         if (e.who === 'user') stats.heard = Math.max(stats.heard, e.text.length);
@@ -148,6 +165,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
         if (e.done) endTurn();
         return;
       case 'tool':
+        if (e.name.startsWith('calendar_')) usedCalendar = true;
         log('tool', toolLog({ turn: request, id: e.id, name: e.name, args: e.args }));
         keepAll();
         messages.push({ role: 'assistant', content: [{ type: 'tool_call', name: e.name, args: e.args }] });
@@ -166,7 +184,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
   }
 
   // A call still being made: dropped before it opens (whatever it makes is stopped), and its crops with it.
-  const dropOpening = () => { opening = false; call++; pending = []; ui({ kind: 'live', state: 'closed' }); };
+  const dropOpening = () => { clearCallTimers(); opening = false; call++; pending = []; ui({ kind: 'live', state: 'closed' }); };
 
   // What each call heard, for the log (no words, only counts and levels): mic seconds and level, Gemini's turns,
   // how many characters it transcribed from him, and how many chunks of her voice came back.
@@ -180,6 +198,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     if (!brain) return false;
     const b = brain;
     brain = null; call++;
+    clearCallTimers();
     b.stop();
     wakeAfter = Math.max(now(), playEnd) + WAKE_SETTLE_MS;
     closed();
@@ -189,7 +208,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     // Quitting cuts a pass off at exit (maybe after forgetting a fact, before adding its replacement); a call where he
     // said under ~20 characters ("Hey", "Stop") has nothing to learn.
     const heard = said.filter((m) => m.role === 'user').reduce((n, m) => n + m.content.length, 0);
-    if (why !== 'quit' && heard >= MIN_LEARN_CHARS) {
+    if (why !== 'quit' && !usedCalendar && heard >= MIN_LEARN_CHARS) {
       try { Promise.resolve(onEnd(said, why)).catch((err) => console.error('[live] memory pass', err?.message)); } catch (err) { console.error('[live] memory pass', err?.message); }
     }
     return true;
@@ -211,6 +230,8 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       if (opening) return hangUp('tap');
       const me = ++call;
       opening = true;
+      capTimer = setTimer(() => { if (call === me) hangUp('max_length'); }, maxCallMs);
+      capTimer?.unref?.();
       ui({ kind: 'live', state: 'connecting', hint: 'Live · Connecting…' });
       let b;
       try { b = await makeBrain((e) => onEvent(me, e)); } catch (err) {
@@ -222,6 +243,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
       opening = false;
       brain = b;
       stats = newStats();
+      usedCalendar = false;
       messages = []; words = { user: { text: '', kept: 0 }, jarvis: { text: '', kept: 0 } };
       log('live_start', {});
       await b.start();
@@ -266,7 +288,7 @@ export function createLiveCall({ makeBrain, ui, send, ask, toClassic, anim = () 
     /** Busy: a call is open and something is going on in it (she's talking or thinking, or a tool runs). */
     busy: () => !!brain && !brain.quiet(),
     /** A background agent's news for the open call; false when there's no call to take it. */
-    news(text) { if (!brain) return false; brain.news(text); return true; },
+    news(text, onDrop) { if (!brain) return false; brain.news(text, onDrop); return true; },
   };
 }
 

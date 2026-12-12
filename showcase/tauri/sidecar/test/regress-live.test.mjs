@@ -176,7 +176,7 @@ await cp('CP-9 Live draw: the overlay is held until her voice after the answer, 
 
 await cp('CP-10 Live mode switch, crop and mic: voiceMode flips, a look opens the call and lands once listening, mic PCM reaches the session', async () => {
   const config = {};
-  assert.equal(voiceModeOf(config), 'classic');
+  assert.equal(voiceModeOf(config), 'live');
   assert.equal(setVoiceMode(config, 'live'), true);
   assert.equal(voiceModeOf(config), 'live');
   assert.equal(setVoiceMode(config, 'classic'), true);

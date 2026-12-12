@@ -31,6 +31,9 @@ assert.match(side, /Most replies want a voice cue somewhere/, 'voice cues are na
 assert.match(side, /call about_jarvis and answer from what it says\. Don't invent features or settings it doesn't list\./, 'the prompt sends app questions to about_jarvis');
 assert.match(side, /name: 'about_jarvis',[^]*?execute: async \(\) => aboutJarvis\(/, 'about_jarvis is a tool');
 assert.ok(!side.includes('it saves one .log file in Downloads'), 'the manual is no longer in the system prompt');
+assert.match(side, /asks to open or launch an app, website, file or folder, call open directly\. It needs no Allow confirmation/);
+assert.match(side, /const liveTools = selectLiveTools\(\[\.\.\.tools, \.\.\.\(calendar\?\.tools \?\? \[\]\)\], delegateWork\)/, 'Live adds Calendar through the guarded production tool selection');
+assert.match(side, /Current local date and time at call connection: \$\{stampNow\(\)\}/);
 // One home per rule: how act_in_app pages and forms work is in its description, not repeated in the prompt.
 assert.ok(!/Long pages, feeds and lists:/.test(side) && !/a field that opens a calendar is clicked/.test(side), 'act_in_app details live in act_in_app');
 const host = readFileSync(fileURLToPath(new URL('../../../jarvis/host.js', import.meta.url)), 'utf8');
@@ -128,13 +131,9 @@ assert.match(side, /\nSpeed: [^\n]*fewest, quickest steps[^\n]*same turn \(they 
 assert.ok(side.indexOf('\nSpeed: ') < side.indexOf('\nSeveral things in one request'), 'speed comes before the rules that lean on it');
 assert.ok(!/Be fast:|screenshot just that app/.test(side), 'no second copy of the speed rules');
 console.log('prompt (speed) tests: passed');
-// Live hands long app tasks to Classic's model (an operator agent) and checks each of its own steps with a look.
+// Live's voice context should not tell the model to call tools excluded from its session.
 const liveLine = side.slice(side.indexOf('const LIVE_VOICE_LINE'), side.indexOf('\n', side.indexOf('const LIVE_VOICE_LINE')));
-assert.match(liveLine, /take_screenshot after each step/, 'Live checks each step on screen');
-assert.match(liveLine, /send_agent with type operator/, 'Live hands a long app task to an operator');
-assert.match(liveLine, /one click, one scroll or opening a link[^\n]*yourself/, 'one-shot actions stay in Live');
-assert.match(liveLine, /send_agent with type operator[^\n]*only once it has started[^\n]*say[^\n]*didn't start and why/, 'Live says it handed off only after the launch worked');
-assert.ok(!/hand that to my operator", I'll tell you when it's done"\), then call send_agent/.test(liveLine), 'no promise said before the launch');
+assert.doesNotMatch(liveLine, /send_agent|act_in_app|one click|one scroll/, 'Live does not promise app controls absent from its tool list');
 const agentsSrc = readFileSync(fileURLToPath(new URL('../agents.mjs', import.meta.url)), 'utf8');
 assert.match(agentsSrc, /operator \(works other apps on the screen/, 'send_agent names the operator');
 console.log('prompt (live handoff) tests: passed');
@@ -152,12 +151,10 @@ console.log('prompt (own code) tests: passed');
 // paths relative to ~/Jarvis and never typed. One rule for Classic and Live: list the blank fields, answer each from
 // memory then the second brain with the file tools, fill each yourself and check it, ask only for what's missing.
 assert.match(side, /Filling something in from what you know about \$\{userName\}[^\n]*read_window[^\n]*the memory section[^\n]*second brain with read_file and search_files[^\n]*not run_command[^\n]*without asking about each field[^\n]*click_text on the label, key end, then type[^\n]*one field per act_in_app call[^\n]*check[^\n]*ask only for the fields you couldn't find/, 'the fill-in rule');
-// A call does a fill-in itself (an operator would not know the values), and checks from act_in_app's result.
 // Eric's Google Doc (v0.2.8): each answer goes on the "-" line under its question, the page is a canvas, and once
 // stuck it tried select all, delete and retype the whole doc. Down a line for those, pixels when the words aren't
 // found, and never wipe the doc.
 assert.match(side, /Filling something in[^\n]*the line below its question[^\n]*click_text on the question, key down, key end, then type the value[^\n]*take_screenshot once and click_at[^\n]*Never select all or delete/, 'answers on the line below, pixels as a fallback');
-assert.match(side, /Filling in a few fields from what you know about them is the exception: do it yourself/, 'Live fills in itself');
 // v0.2.9 (Live and Classic, 2026-11-27): it clicked a bare "-" (every dash on the page matches), pressed control+a on
 // a Mac, and wrote the name as found in one note while the business card names him differently. Click the question,
 // never the dash; cmd on a Mac; the exact value as found, the business card's name when notes differ.

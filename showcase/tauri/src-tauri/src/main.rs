@@ -101,8 +101,6 @@ fn to_overlays(app: &AppHandle, msg: &Value) {
     if let Some([x, y, w, h]) = point_target(msg) {
         // A drawing: go to the screen the marked thing is on, even if the cursor is elsewhere.
         move_sidekick_to(app, x + w / 2.0, y + h / 2.0);
-    } else if starts_interaction(msg) {
-        follow_cursor(app);
     }
     if shows_answer(msg) {
         to_voice(app, &json!({ "cmd": "handoff" }));
@@ -975,18 +973,6 @@ fn activate_window(app: &AppHandle, label: &str) {
 
 // ---------- overlays ----------
 
-/// Messages that make the sidekick appear or start something new (not the stream of an answer under way).
-fn starts_interaction(msg: &Value) -> bool {
-    let kind = msg.get("kind").and_then(Value::as_str);
-    let ty = |k: &str| msg.get(k).and_then(Value::as_str);
-    match kind {
-        Some("summon" | "say" | "ask" | "list") => true,
-        Some("voice") => ty("type") == Some("state") && ty("state") == Some("listening"),
-        Some("agent") => msg.pointer("/e/type").and_then(Value::as_str) == Some("start"),
-        _ => false,
-    }
-}
-
 /// The first thing of an answer that appears on screen: the listening pill by the cursor makes way for it.
 /// (The turn's start isn't one: the pill's dots are what shows while it thinks.)
 fn shows_answer(msg: &Value) -> bool {
@@ -1031,13 +1017,6 @@ fn point_target(msg: &Value) -> Option<[f64; 4]> {
         .find_map(|m| m.pointer("/at/rect")?.as_array().cloned())?;
     let v: Vec<f64> = rect.iter().filter_map(Value::as_f64).collect();
     (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
-}
-
-/// Move the sidekick's overlay to the screen the cursor is on, so it pops up where you're working.
-fn follow_cursor(app: &AppHandle) {
-    if let Some((x, y)) = cursor_global(app) {
-        move_sidekick_to(app, x, y);
-    }
 }
 
 /// Move the sidekick's overlay to the screen containing (x, y) (cursor_global's units), if it isn't there.

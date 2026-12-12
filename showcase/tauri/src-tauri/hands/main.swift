@@ -413,6 +413,12 @@ func pressText(_ e: AXUIElement) -> Bool {
 let RISKY = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃"#, options: .caseInsensitive)
 func risky(_ s: String) -> Bool { RISKY.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
 
+func liveControlMatches(_ current: [String: Any], _ expected: [String: Any]) -> Bool {
+    (current["label"] as? String ?? "") == (expected["label"] as? String)
+        && (current["role"] as? String) == (expected["role"] as? String)
+        && (current["bounds"] as? [Int]) == (expected["bounds"] as? [Int])
+}
+
 /// Text fields inside web pages (browsers, Electron apps) ignore a value set through accessibility:
 /// the page never hears about it and submits an empty field. Those need real keystrokes.
 func inWebPage(_ e: AXUIElement) -> Bool {
@@ -528,13 +534,13 @@ let TYPED_UNCONFIRMED = "typed text, but couldn't confirm the field took it (che
 
 /// Puts the cursor in a field, replaces its text and reads back what it shows. Never types unless the field
 /// really has focus, so text can't land in some other field or set off page shortcuts.
-func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String) -> (ok: Bool, shows: String) {
+func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String, live: Bool = false) -> (ok: Bool, shows: String) {
     // A field further down the page: scroll it into view first, or the click lands on whatever is at its old spot.
     if let f = frame(e), let wf = axWindowFrame(e), !wf.contains(CGPoint(x: f.midX, y: min(f.midY, f.minY + 12))) {
         AXUIElementPerformAction(e, "AXScrollToVisible" as CFString); Thread.sleep(forTimeInterval: 0.3)
     }
     AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    if let f = frame(e) { click(CGPoint(x: f.midX, y: min(f.midY, f.minY + 12))) }
+    if !live, let f = frame(e) { click(CGPoint(x: f.midX, y: min(f.midY, f.minY + 12))) }
     Thread.sleep(forTimeInterval: 0.08)
     let role = axRole(e)
     if !inWebPage(e), !["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(role),
@@ -542,6 +548,7 @@ func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String) -> (ok: Bool
         return (true, text)
     }
     let focusedHere: Bool = {
+        if live { return focusedEl(app).map { CFEqual($0, e) } ?? false }
         if (attr(e, kAXFocusedAttribute) as? Bool) == true { return true }
         guard let f = focusedEl(app) else { return false }
         return CFEqual(f, e) || (frame(f).map { fr in frame(e).map { $0.intersects(fr) } ?? false } ?? false)
@@ -1526,6 +1533,10 @@ let args = Array(CommandLine.arguments.dropFirst())
 guard let cmd = args.first else { fail("no command") }
 
 switch cmd {
+case "calendar":
+    out(calendarCommand(Array(args.dropFirst())))
+case "--calendar-self-test":
+    exit(calendarSelfTest() ? 0 : 1)
 // --self-test checks which of an app's windows is used and when typing may go ahead, with made-up cases; exits 1 on a failure.
 case "--self-test":
     var bad = 0
@@ -1819,6 +1830,25 @@ case "act":
           let steps = plan["steps"] as? [[String: Any]] else { fail("bad plan") }
     let target = (plan["window"] as? Int).map { "window:\($0)" } ?? (plan["app"] as? String).map { "app:\($0)" } ?? "front"
     guard var w = resolve(target) else { fail("No matching window is open.") }
+    let liveScreen = plan["liveScreen"] as? [String: Any]
+    let liveTextRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField"]
+    if liveScreen != nil {
+        if NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier == "com.apple.iCal" {
+            fail("Use the dedicated Google Calendar tools for synced Google events. Calendar changes are approved there.")
+        }
+        guard steps.count == 1, (plan["window"] as? Int) == w.id else { fail("Live needs one action in the selected window.") }
+        let step = steps[0], operation = step["do"] as? String ?? ""
+        guard ["click", "click_at", "key", "fill", "type", "scroll"].contains(operation) else { fail("Unsupported Live action.") }
+        if ["key", "click_at"].contains(operation), step["confirmed"] as? Bool != true {
+            fail("Approve this action on screen.")
+        }
+        if ["fill", "type"].contains(operation) {
+            guard let text = step["text"] as? String, !text.unicodeScalars.contains(where: {
+                [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+            })
+            else { fail("Live typing needs single-line text without control characters.") }
+        }
+    }
     var switched = false
     if let name = handsOff(w.pid) {
         fail("Blocked for safety: I can point at things in \(name), but I never type or click in it. Show the user where to click instead.")
@@ -1885,6 +1915,12 @@ case "act":
             w = cur; bgWin = cur
             if moved { switched = true; controls = walk(app, w) }
         }
+        if let liveScreen {
+            guard let now = windows().first(where: { $0.id == (plan["window"] as? Int) }),
+                  now.id == w.id, now.title == (liveScreen["title"] as? String),
+                  [Int(now.x), Int(now.y), Int(now.w), Int(now.h)] == (liveScreen["bounds"] as? [Int])
+            else { fail("The selected Live window changed. Look at it again.") }
+        }
         if earlyWaits.contains(i + 1) { sigBefore = pageSig() }
         // A click at a spot only vouches for the typing that follows it (keys like cmd+a and waits in between are fine);
         // any step that moves focus elsewhere ends it.
@@ -1900,6 +1936,10 @@ case "act":
         }
         if what == "click_at", let x = s["x"] as? Double, let y = s["y"] as? Double {
             let gx = (s["global"] as? Bool ?? false) ? x : w.x + x, gy = (s["global"] as? Bool ?? false) ? y : w.y + y
+            if liveScreen != nil {
+                guard windows().first(where: { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h).contains(CGPoint(x: gx, y: gy)) })?.id == w.id
+                else { fail("The selected position is no longer on the Live window.") }
+            }
             if let under = windows().first(where: { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h).contains(CGPoint(x: gx, y: gy)) }), let name = handsOff(under.pid) {
                 out(["ok": false, "error": "Blocked for safety: that spot is on \(name), and I never click in it.", "done": done])
             }
@@ -1907,6 +1947,10 @@ case "act":
         switch what {
         case "focus", "click", "set", "press_button":
             guard let (e, info) = el(s) else { out(["ok": false, "error": "Step \(i + 1): no control with id \(s["id"] ?? "?"). Call read_window again.", "done": done]) }
+            if liveScreen != nil {
+                guard let expected = s["expected"] as? [String: Any], liveControlMatches(info, expected)
+                else { fail("The selected Live control changed. Read the window again.") }
+            }
             emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
             if (what == "click" || what == "press_button"), risky((info["label"] as? String) ?? ""), (s["confirmed"] as? Bool) != true {
                 out(["ok": false, "error": "Stopped before clicking \"\(qt(info["label"] ?? ""))\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves.", "done": done])
@@ -1924,10 +1968,13 @@ case "act":
             } else if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(str(e, kAXRoleAttribute) ?? "") {
                 // "Pressing" a text box doesn't put the cursor in it; focus and click so typing lands there.
                 AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                if liveScreen == nil, let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
                 done.append("clicked \(info["label"] ?? "field")")
             } else {
-                if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success, let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success {
+                    if liveScreen != nil { fail("That control cannot be pressed directly. Use the screenshot and an approved coordinate click.") }
+                    if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                }
                 done.append("clicked \(info["label"] ?? "control")")
             }
             Thread.sleep(forTimeInterval: 0.15)
@@ -1992,6 +2039,10 @@ case "act":
         case "type":
             // Typing outside a text field fires page shortcuts (YouTube's k pauses, Cmd-less digits switch views).
             let focus = focusedEl(app), hidden = !isEditable(focus)
+            if liveScreen != nil {
+                guard let focus, liveTextRoles.contains(axRole(focus)), str(focus, kAXSubroleAttribute) != "AXSecureTextField"
+                else { fail("Live can type only into a focused, non-password text field.") }
+            }
             guard mayType(editable: !hidden, focusRole: focus.map { axRole($0) }, clickedSpot: clickedSpot) else {
                 let opaque = focus.map { ["AXWindow", "AXApplication"].contains(axRole($0)) } ?? true
                 let tip = opaque ? "This app doesn't show its fields: click_at the field (from a screenshot) as the step right before typing." : "Use {do:'fill', field, text} to fill a field by its label."
@@ -2036,6 +2087,11 @@ case "act":
             guard let (e, info) = nearField ?? el(s) ?? fieldFor(app, w, controls, name, roles: FIELD_ROLES) else {
                 out(["ok": false, "error": "Step \(i + 1): no text field called \"\(qt(name))\" here. Check its label with read_window.", "done": done])
             }
+            if liveScreen != nil {
+                guard let expected = s["expected"] as? [String: Any], liveControlMatches(info, expected),
+                      liveTextRoles.contains(axRole(e)), str(e, kAXSubroleAttribute) != "AXSecureTextField"
+                else { fail("The selected Live text field changed or is not a supported non-password field.") }
+            }
             let label = (info["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
             emitStep(i, "fill", e, label: label, text: text)
             let isDate = ["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(axRole(e))
@@ -2047,8 +2103,8 @@ case "act":
                 return true
             }
             let busy = (ok: false, shows: "")
-            var r = inBackground && isDate ? withRealCursor { typeInto(app, e, text) } ?? busy : typeInto(app, e, text)
-            if inBackground, !userBusy, !took(r) { r = withRealCursor { typeInto(app, e, text) } ?? busy }
+            var r = inBackground && isDate ? withRealCursor { typeInto(app, e, text) } ?? busy : typeInto(app, e, text, live: liveScreen != nil)
+            if liveScreen == nil, inBackground, !userBusy, !took(r) { r = withRealCursor { typeInto(app, e, text) } ?? busy }
             if userBusy || wrongFront != nil { break }
             if !r.ok { out(["ok": false, "error": "Step \(i + 1): couldn't put the cursor in \"\(qt(label))\", so nothing was typed.", "done": done]) }
             let shows = r.shows.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2164,6 +2220,14 @@ case "act":
             done.append("scrolled \(dir)")
             controls = walk(app, w)
         case "key":
+            if liveScreen != nil {
+                let now = walk(app, w).first(where: { ($0.1["focused"] as? Bool) == true })?.1
+                if let expected = s["expectedFocus"] as? [String: Any], let now, liveControlMatches(now, expected) {
+                    // Same focused control after the approval window closed.
+                } else if !(s["expectedFocus"] is NSNull && now == nil) {
+                    fail("The focused control changed. Look at the window and request approval again.")
+                }
+            }
             emitStep(i, "key", nil, label: s["key"] as? String ?? "")
             let combo = (s["key"] as? String ?? "").lowercased().replacingOccurrences(of: " ", with: "")
             // Cmd+S in the background: its menu item is greyed out while the app is behind, so ask the app to save

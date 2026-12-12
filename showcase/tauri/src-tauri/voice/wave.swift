@@ -167,14 +167,9 @@ final class Wave {
         }, completionHandler: done)
     }
 
-    /// Right of the arrow, centred on its middle; flips left or up near a screen edge.
     private func place() {
-        let m = NSEvent.mouseLocation
-        guard let f = (NSScreen.screens.first { NSMouseInRect(m, $0.frame, false) } ?? NSScreen.main)?.frame else { return }
-        var x = m.x + 18, y = m.y - 12 - Self.h / 2
-        if x + Self.w > f.maxX - 2 { x = m.x - 8 - Self.w }
-        if y < f.minY + 2 { y = m.y + 8 }
-        let o = NSPoint(x: x.rounded(), y: y.rounded())
+        guard let f = NSScreen.screens.first?.visibleFrame else { return }
+        let o = NSPoint(x: (f.maxX - Self.w - 24).rounded(), y: (f.minY + 24).rounded())
         if o != lastOrigin { lastOrigin = o; panel.setFrameOrigin(o) }
     }
 

@@ -43,7 +43,7 @@ export const val = (x) => (typeof x === 'function' ? x() : x);
  */
 export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, systemInstruction = '', tools, connect }) {
   let session = null, gen = 0, handle = null, stopped = true, tries = 0;
-  let turn = 0, audioOut = false, heard = '', said = '';
+  let turn = 0, audioOut = false, heard = '', said = '', heardDone = false;
   let userTurn = true; // the next words heard start a new turn of theirs
   const live = { state: 'closed' };
   const setState = (s) => { if (live.state !== s) { live.state = s; emit({ type: 'state', state: s }); } };
@@ -59,10 +59,10 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
     setState('closed');
   };
   const endTurn = () => {
-    if (heard) emit({ type: 'caption', who: 'user', text: heard, done: true });
+    if (heard && !heardDone) emit({ type: 'caption', who: 'user', text: heard, done: true });
     if (said) emit({ type: 'caption', who: 'jarvis', text: said, done: true });
     if (audioOut) emit({ type: 'audioEnd', id: `live-${turn}` });
-    heard = said = ''; audioOut = false; turn++; userTurn = true;
+    heard = said = ''; heardDone = false; audioOut = false; turn++; userTurn = true;
   };
 
   const config = () => ({
@@ -94,9 +94,11 @@ export function createLive({ emit, key, model = DEFAULT_LIVE_MODEL, voice, syste
       audioOut = false; said = ''; turn++;
       setState('listening');
     }
-    if (c.inputTranscription?.text) {
-      heard += c.inputTranscription.text;
-      emit({ type: 'caption', who: 'user', text: heard, done: false });
+    if (c.inputTranscription?.text || c.inputTranscription?.finished) {
+      heard += c.inputTranscription.text ?? '';
+      heardDone = c.inputTranscription.finished === true;
+      if (heard) emit({ type: 'caption', who: 'user', text: heard, done: heardDone });
+      if (live.state === 'closed') return;
     }
     for (const p of c.modelTurn?.parts ?? []) {
       const d = p.inlineData;

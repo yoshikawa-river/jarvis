@@ -58,14 +58,14 @@ async function hello(s) { const from = s.out.length; s.send({ type: 'ob_hello' }
 
 const FAKE_KEY = 'sk-cp12-FAKE-0123456789abcdef';
 try {
-  // CP-11 happy path: first run opens setup at step 0 in Classic, a step is saved and a restart resumes there,
+  // CP-11 happy path: first run opens setup at step 0 in Live, a step is saved and a restart resumes there,
   // the Classic/Live pick is saved as voiceMode, and finishing marks it onboarded so the next start skips setup.
   {
     const s = start();
     await s.next((m) => m.type === 'onboarding', 'CP-11: a fresh install opens setup');
     const st = await hello(s);
     assert.equal(st.step, 0, 'CP-11: setup starts at step 0');
-    assert.equal(st.voiceMode, 'classic', 'CP-11: Classic until Live is picked');
+    assert.equal(st.voiceMode, 'live', 'CP-11: Live is the starting mode');
     s.send({ type: 'ob_step', step: 3 });
     s.send({ type: 'ob_voicemode', mode: 'live' });
     const live = await s.next((m) => isState(m) && m.msg.voiceMode === 'live', 'CP-11: Live pick echoed in state');
@@ -109,7 +109,7 @@ try {
     s.send({ type: 'ob_step', step: 'drop table' });
     await saved((c) => c.onboardStep === 0, 'CP-11: a junk step reads as 0');
     s.send({ type: 'ob_voicemode', mode: 'telepathy' }); await settle();
-    assert.equal((await hello(s)).voiceMode, 'classic', 'CP-11: an unknown voice mode is ignored');
+    assert.equal((await hello(s)).voiceMode, 'classic', 'CP-11: an unknown mode preserves the saved Classic selection');
     assert.notEqual(config().voiceMode, 'telepathy');
     await s.stop();
   }

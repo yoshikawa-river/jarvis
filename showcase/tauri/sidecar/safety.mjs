@@ -79,6 +79,18 @@ const bothOf = (abs) => { const r = realOf(abs); return samePath(r, abs) ? [abs]
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift.
 export const RISKY_CLICK = /(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃/iu;
 export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? ''));
+// Live has no approval reuse. Unclear actions need approval even when no dangerous verb is visible.
+const LIVE_RISKY_CONTROL = /\b(merge|release|deploy|submit|post|reply|forward|share|invite|confirm|finish|continue|proceed|accept|apply|agree|allow|authorize|yes|ok|done|save|install|sign in|archive|cancel|trash)\b|マージ|リリース|デプロイ|送信|投稿|提出|返信|転送|共有|招待|確定|確認|完了|続行|承認|許可|同意|反映|保存|公開|発注|注文|決済|申し込|削除|破棄|実行|はい|アーカイブ|ゴミ箱/iu;
+const LIVE_TEXT_ROLES = new Set(['text field', 'text area', 'search field']);
+const LIVE_NAVIGATION_ROLES = new Set(['button', 'link', 'AXMenuItem']);
+const LIVE_NAVIGATION_LABEL = /^(back|go back|戻る|close (tab|window)|タブを閉じる|ウインドウを閉じる|search|検索|new (note|tab|window)|新規(メモ|タブ|ウインドウ)|help|ヘルプ|show details|詳細を表示|previous page|next page|前のページ|次のページ)$/iu;
+export function liveClickNeedsApproval({ label, role } = {}) {
+  const name = String(label ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').trim();
+  if (!/[\p{L}\p{N}]/u.test(name) || isRiskyClick(name) || LIVE_RISKY_CONTROL.test(name)) return true;
+  return !LIVE_TEXT_ROLES.has(role) && role !== 'tab' && !(LIVE_NAVIGATION_ROLES.has(role) && LIVE_NAVIGATION_LABEL.test(name));
+}
+
+export const hasLiveInputControls = (text) => /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text);
 // Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other.
 export function riskyKind(label) {
   const m = RISKY_CLICK.exec(String(label ?? ''));
@@ -91,6 +103,8 @@ export function redactArgs(name, args = {}) {
   // Steps that aren't a list (a model sent them as one string) are logged as their size only: they can hold typed
   // text too, and reading them as a list crashed the request before the tool could say what was wrong.
   if (name === 'act_in_app') return { ...args, steps: Array.isArray(args.steps) ? args.steps.map((s) => (['type', 'set', 'fill'].includes(s?.do) ? { ...s, text: len(s.text) } : s)) : args.steps == null ? [] : `[${typeof args.steps}, ${len(typeof args.steps === 'string' ? args.steps : JSON.stringify(args.steps)).slice(1)}` };
+  if (name.startsWith('calendar_')) return { fields: Object.keys(args).length };
+  if (name === 'delegate_work') return { brief: len(args.brief), workspace: len(args.workspace) };
   if (name === 'write_file') return { path: args.path, content: len(args.content) };
   // What goes to a connected app, a skill's steps and a job's brief can hold their words too.
   if (name === 'use_connection') return { ...args, args: len(args.args) };
@@ -146,6 +160,20 @@ export function checkWrite(p, home, { exists = false, own = null, readOnly = [] 
   }
   if (exists) return { ...verdict(ASK, `Overwrite ${r || abs}?`), path: abs };
   return { ...verdict(SAFE), path: abs };
+}
+
+export function delegationPath(value, home, root) {
+  const initial = norm(value, home);
+  const { path: abs, level } = checkRead(initial, home, { recursive: !root });
+  const actual = realOf(abs);
+  const base = root ?? realOf(home);
+  const inScope = (p) => p.startsWith(base + '/') || (root && p === base);
+  if (level !== SAFE || !inScope(abs) || !inScope(actual) || !samePath(abs, actual) ||
+      /(?:^|\/)\.(?:git|codex|agents)(?:\/|$)/i.test(abs) || /\/Jarvis\/(?:Data|Skills)(?:\/|$)/i.test(abs)) {
+    throw new Error('指定した作業フォルダの範囲外、または保護されたパスです。');
+  }
+  if (!root && checkWrite(abs, home).level === BLOCK) throw new Error('保護されたフォルダです。');
+  return abs;
 }
 
 // ---------- shell commands ----------

@@ -6,9 +6,13 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Jarvis listens while you hold your talk shortcut.</string>
+  <string>Jarvis listens for the wake word when wake detection is enabled and records what you say to it.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Jarvis turns what you say into text, on your Mac.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Jarvis uses Google Calendar synced via macOS to read or change events you ask about.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Jarvis uses Google Calendar synced via macOS to read or change events you ask about.</string>
   <key>NSDesktopFolderUsageDescription</key>
   <string>Jarvis reads files on your Desktop when you ask it to.</string>
   <key>NSDocumentsFolderUsageDescription</key>
